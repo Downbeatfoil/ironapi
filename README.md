@@ -22,7 +22,11 @@ each one right in the browser.
 | GET | `/plates?target=102.5&bar=20` | Which plates go on each side |
 | GET | `/warmup?working_weight=100&sets=4` | A warmup ramp up to your top set |
 | GET | `/wilks?total=100&bodyweight=70&sex=male` | Bodyweight-adjusted strength score |
+| GET | `/convert?value=100&from=kg&to=lb` | Convert weight between kg and lb |
+| GET | `/rpe?weight=100&reps=5&rpe=9` | %1RM and e1RM from an RPE-logged set |
+| GET | `/percentages?one_rm=116` | Rep-by-rep "what to lift" table off a 1RM |
 | POST | `/program` | Generate a week-by-week progression program |
+| POST | `/session` | Summarize a whole workout (tonnage, best e1RM per lift) |
 
 ### Example: estimate a 1-rep max
 

@@ -240,3 +240,117 @@ def build_program(
         "weekly_gain": round((goal_1rm - current_1rm) / (weeks - 1), 2),
         "plan": plan,
     }
+
+
+# ---------------------------------------------------------------------------
+# Unit conversion
+# ---------------------------------------------------------------------------
+
+_LB_PER_KG = 2.2046226218
+
+
+def convert_weight(value: float, frm: str, to: str) -> float:
+    """Convert between kg and lb."""
+    frm, to = frm.lower(), to.lower()
+    units = {"kg", "lb", "lbs", "pound", "pounds", "kilogram", "kilograms"}
+    if frm not in units or to not in units:
+        raise ValueError("units must be 'kg' or 'lb'")
+    is_kg = lambda u: u.startswith("k")
+    if is_kg(frm) == is_kg(to):
+        return round(value, 2)
+    if is_kg(frm):
+        return round(value * _LB_PER_KG, 2)
+    return round(value / _LB_PER_KG, 2)
+
+
+# ---------------------------------------------------------------------------
+# RPE (Rate of Perceived Exertion) <-> intensity
+# ---------------------------------------------------------------------------
+# Model: RPE 10 means 0 reps in reserve (RIR), RPE 9 = 1 RIR, and so on. So the
+# reps you *could* have done to failure is reps + (10 - rpe). Feed that through
+# Epley to get the %1RM the set represents. Simple, principled, and matches
+# published RPE charts closely in normal ranges.
+
+def rpe_to_percentage(reps: int, rpe: float) -> float:
+    if reps < 1:
+        raise ValueError("reps must be at least 1")
+    if not 5.0 <= rpe <= 10.0:
+        raise ValueError("rpe must be between 5 and 10")
+    reps_to_failure = reps + (10 - rpe)
+    pct = 100 / (1 + reps_to_failure / 30)
+    return round(pct, 2)
+
+
+def e1rm_from_rpe(weight: float, reps: int, rpe: float) -> float:
+    """Estimated 1RM from a set logged with an RPE."""
+    pct = rpe_to_percentage(reps, rpe)
+    return round(weight / (pct / 100), 2)
+
+
+# ---------------------------------------------------------------------------
+# Percentage table
+# ---------------------------------------------------------------------------
+
+def percentage_table(one_rm: float, formula: str = "epley", max_reps: int = 12) -> list[dict]:
+    """
+    Classic "what should I lift for N reps" table derived from a 1RM.
+    Returns weight (snapped to 2.5 kg) and the % of 1RM for reps 1..max_reps.
+    """
+    if one_rm <= 0:
+        raise ValueError("one_rm must be positive")
+    rows = []
+    for reps in range(1, max_reps + 1):
+        w = weight_for_reps(one_rm, reps, formula)
+        rows.append({
+            "reps": reps,
+            "weight": round(w / 2.5) * 2.5,
+            "percent_of_1rm": round(w / one_rm * 100, 1),
+        })
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Session analysis (POST /session)
+# ---------------------------------------------------------------------------
+
+def analyze_session(sets: list[dict]) -> dict:
+    """
+    Take a logged workout (a list of sets) and summarize it: best estimated
+    1RM per exercise, total tonnage (sum of weight x reps), and set counts.
+
+    Each set: {"exercise": str, "weight": float, "reps": int, "rpe": float?}
+    """
+    if not sets:
+        raise ValueError("provide at least one set")
+
+    by_exercise: dict[str, dict] = {}
+    total_tonnage = 0.0
+    for i, s in enumerate(sets):
+        name = str(s.get("exercise", "unknown")).strip().lower()
+        weight = float(s["weight"])
+        reps = int(s["reps"])
+        rpe = s.get("rpe")
+        if weight <= 0 or reps < 1:
+            raise ValueError(f"set {i}: weight must be > 0 and reps >= 1")
+
+        if rpe is not None:
+            e1rm = e1rm_from_rpe(weight, reps, float(rpe))
+        else:
+            e1rm = estimate_1rm(weight, reps)
+
+        tonnage = weight * reps
+        total_tonnage += tonnage
+
+        bucket = by_exercise.setdefault(
+            name, {"exercise": name, "sets": 0, "reps": 0, "tonnage": 0.0, "best_e1rm": 0.0}
+        )
+        bucket["sets"] += 1
+        bucket["reps"] += reps
+        bucket["tonnage"] = round(bucket["tonnage"] + tonnage, 2)
+        bucket["best_e1rm"] = max(bucket["best_e1rm"], e1rm)
+
+    return {
+        "total_sets": len(sets),
+        "total_tonnage": round(total_tonnage, 2),
+        "exercises": list(by_exercise.values()),
+    }

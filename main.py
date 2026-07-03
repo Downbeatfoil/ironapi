@@ -120,6 +120,56 @@ def wilks(
     return {"total": total, "bodyweight": bodyweight, "sex": sex, "wilks": score}
 
 
+@app.get("/convert", tags=["calculations"])
+def convert(
+    value: float = Query(..., description="Weight value to convert"),
+    from_unit: str = Query(..., alias="from", description="kg | lb"),
+    to_unit: str = Query(..., alias="to", description="kg | lb"),
+):
+    """Convert a weight between kg and lb."""
+    try:
+        result = strength.convert_weight(value, from_unit, to_unit)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"value": value, "from": from_unit, "to": to_unit, "result": result}
+
+
+@app.get("/rpe", tags=["calculations"])
+def rpe(
+    weight: float = Query(..., gt=0, description="Weight lifted, in kg"),
+    reps: int = Query(..., ge=1, le=20, description="Reps completed"),
+    rpe: float = Query(..., ge=5, le=10, description="RPE of the set (5-10)"),
+):
+    """
+    Given a set logged with an RPE (rate of perceived exertion), return the
+    %1RM it represents and the estimated 1RM.
+    """
+    try:
+        pct = strength.rpe_to_percentage(reps, rpe)
+        e1rm = strength.e1rm_from_rpe(weight, reps, rpe)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {
+        "input": {"weight": weight, "reps": reps, "rpe": rpe},
+        "percent_of_1rm": pct,
+        "estimated_1rm": e1rm,
+    }
+
+
+@app.get("/percentages", tags=["calculations"])
+def percentages(
+    one_rm: float = Query(..., gt=0, description="Your 1-rep max, in kg"),
+    formula: str = Query("epley", description="1RM formula to base the table on"),
+    max_reps: int = Query(12, ge=1, le=20, description="How many rep rows to return"),
+):
+    """A rep-by-rep table: what to lift for 1..N reps off a known 1RM."""
+    try:
+        table = strength.percentage_table(one_rm, formula, max_reps)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"one_rm": one_rm, "formula": formula, "table": table}
+
+
 # ---- POST: program generator -------------------------------------------------
 
 class ProgramRequest(BaseModel):
@@ -143,4 +193,29 @@ def program(req: ProgramRequest):
             req.current_1rm, req.goal_1rm, req.weeks, req.formula, req.bar
         )
     except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+# ---- POST: session analyzer --------------------------------------------------
+
+class SetEntry(BaseModel):
+    exercise: str = Field(..., description="Exercise name, e.g. 'bench'", examples=["bench"])
+    weight: float = Field(..., gt=0, description="Weight, in kg", examples=[100])
+    reps: int = Field(..., ge=1, description="Reps completed", examples=[5])
+    rpe: float | None = Field(None, ge=5, le=10, description="Optional RPE (5-10)")
+
+
+class SessionRequest(BaseModel):
+    sets: list[SetEntry] = Field(..., min_length=1, description="Every set you did today")
+
+
+@app.post("/session", tags=["calculations"])
+def session(req: SessionRequest):
+    """
+    Log a whole workout and get it summarized: best estimated 1RM per exercise,
+    total tonnage (weight x reps across everything), and set/rep counts.
+    """
+    try:
+        return strength.analyze_session([s.model_dump() for s in req.sets])
+    except (ValueError, KeyError) as e:
         raise HTTPException(status_code=400, detail=str(e))
